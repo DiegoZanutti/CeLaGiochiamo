@@ -42,8 +42,61 @@ const STATUS_BADGE: Record<
   },
 };
 
+const ITALIAN_MONTHS: Record<string, number> = {
+  gennaio: 1,
+  gen: 1,
+  febbraio: 2,
+  feb: 2,
+  marzo: 3,
+  mar: 3,
+  aprile: 4,
+  apr: 4,
+  maggio: 5,
+  mag: 5,
+  giugno: 6,
+  giu: 6,
+  luglio: 7,
+  lug: 7,
+  agosto: 8,
+  ago: 8,
+  settembre: 9,
+  set: 9,
+  ottobre: 10,
+  ott: 10,
+  novembre: 11,
+  nov: 11,
+  dicembre: 12,
+  dic: 12,
+};
+
+function parseMatchSortKey(m: Match): number {
+  const l = (m.date_label || '').toLowerCase();
+  const slashMatch = l.match(/\b(\d{1,2})\s*[/-]\s*(\d{1,2})\b/);
+  if (slashMatch) {
+    const day = Number(slashMatch[1]);
+    const month = Number(slashMatch[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return month * 100 + day;
+    }
+  }
+  for (const [mName, mNum] of Object.entries(ITALIAN_MONTHS)) {
+    const regex = new RegExp(`\\b(\\d{1,2})\\s+${mName}\\b`);
+    const found = l.match(regex);
+    if (found) {
+      const day = Number(found[1]);
+      return mNum * 100 + day;
+    }
+  }
+  const idMatch = m.id.match(/match_(\d+)/);
+  if (idMatch) {
+    return Number(idMatch[1]) / 1e11;
+  }
+  return 0;
+}
+
 export const MatchHistoryView: React.FC = () => {
-  const { matchesHistory, match, players, currentPlayer, isLoggedIn } = useApp();
+  const { matchesHistory, match, players, currentPlayer, isLoggedIn, dbEnvironment } = useApp();
+  const isProd = dbEnvironment === 'PRODUCTION_DB';
 
   const [expandedMatchIds, setExpandedMatchIds] = useState<Record<string, boolean>>({});
 
@@ -52,7 +105,7 @@ export const MatchHistoryView: React.FC = () => {
     [players]
   );
 
-  // Combine matchesHistory and current active match (if played or in play/voting/archived), deduplicated by id
+  // Combine matchesHistory and current active match (if played or in play/voting/archived), deduplicated by id and sorted newest first
   const allPlayedMatches = useMemo<Match[]>(() => {
     const map = new Map<string, Match>();
     for (const m of matchesHistory) {
@@ -68,21 +121,27 @@ export const MatchHistoryView: React.FC = () => {
         m.status === 'IN_PLAY' ||
         m.score.winner !== null
     );
-    return list;
+    return list.sort((a, b) => parseMatchSortKey(b) - parseMatchSortKey(a));
   }, [matchesHistory, match]);
 
   const toggleExpand = (id: string) => {
     setExpandedMatchIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  // Personal Recap Stats from currentPlayer reconciled with allPlayedMatches
+  // Personal Recap Stats from currentPlayer reconciled with completed matches in allPlayedMatches
   const personalStats = useMemo(() => {
     if (!currentPlayer) return null;
     let histPlayed = 0;
     let histWon = 0;
     let histDrawn = 0;
+    let histBetsTotal = 0;
+    let histBetsWon = 0;
+    let histBetsNet = 0;
 
     for (const m of allPlayedMatches) {
+      if (m.status !== 'ARCHIVED' && m.status !== 'VOTING_OPEN') {
+        continue;
+      }
       const t1Ids = [
         ...(m.team_1.gk_id ? [m.team_1.gk_id] : []),
         ...m.team_1.outfield_ids,
@@ -104,16 +163,42 @@ export const MatchHistoryView: React.FC = () => {
           histWon += 1;
         }
       }
+
+      const myBet = m.bets?.[currentPlayer.id];
+      if (myBet && myBet.status !== 'CANCELLED') {
+        histBetsTotal += 1;
+        const wonBet =
+          myBet.status === 'WON' ||
+          (myBet.status !== 'LOST' && m.score.winner !== null && myBet.pick === m.score.winner);
+        if (wonBet) {
+          const payout =
+            myBet.potential_payout ||
+            Math.round(myBet.amount * (m.odds[myBet.pick] ?? 1.85));
+          histBetsWon += 1;
+          histBetsNet += payout - myBet.amount;
+        } else {
+          histBetsNet -= myBet.amount;
+        }
+      }
     }
 
-    const played = Math.max(currentPlayer.stats.matches_played, histPlayed);
-    const won = Math.max(currentPlayer.stats.matches_won, histWon);
-    const drawn = Math.max(currentPlayer.stats.matches_drawn ?? 0, histDrawn);
+    const useExactHistory = isProd && matchesHistory.length > 0;
+    const played = useExactHistory
+      ? histPlayed
+      : Math.max(currentPlayer.stats.matches_played, histPlayed);
+    const won = useExactHistory
+      ? histWon
+      : Math.max(currentPlayer.stats.matches_won, histWon);
+    const drawn = useExactHistory
+      ? histDrawn
+      : Math.max(currentPlayer.stats.matches_drawn ?? 0, histDrawn);
     const lost = Math.max(0, played - won - drawn);
-    const betsTotal = currentPlayer.stats.bets_total;
-    const betsWon = currentPlayer.stats.bets_won;
+    const betsTotal = useExactHistory ? histBetsTotal : currentPlayer.stats.bets_total;
+    const betsWon = useExactHistory ? histBetsWon : currentPlayer.stats.bets_won;
     const betsLost = Math.max(0, betsTotal - betsWon);
-    const netTokens = currentPlayer.stats.bets_net_profit ?? 0;
+    const netTokens = useExactHistory
+      ? histBetsNet
+      : currentPlayer.stats.bets_net_profit ?? 0;
     return {
       played,
       won,
@@ -124,7 +209,7 @@ export const MatchHistoryView: React.FC = () => {
       betsLost,
       netTokens,
     };
-  }, [currentPlayer, allPlayedMatches]);
+  }, [currentPlayer, allPlayedMatches, isProd, matchesHistory.length]);
 
   const renderTeamFormationCard = (
     title: string,

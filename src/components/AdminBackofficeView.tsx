@@ -397,10 +397,12 @@ export const AdminBackofficeView: React.FC<{
     swapPlayersBetweenTeams,
     substitutePlayerInPlay,
     publishMatchForBets,
+    returnMatchToDraft,
     closeBetsAndStartMatch,
     saveProvisionalScore,
     finishMatchAndOpenVoting,
     consolidateVotesAndArchiveMatch,
+    reopenArchivedMatchForVoting,
     startNewWeeklyDraftMatch,
     createNewPlayer,
     updatePlayerOverride,
@@ -450,9 +452,11 @@ export const AdminBackofficeView: React.FC<{
   const [newMatchDateText, setNewMatchDateText] = useState<string>('Giovedì 19 Novembre');
   const [newMatchTimeText, setNewMatchTimeText] = useState<string>('21:00');
   const [newMatchLocationText, setNewMatchLocationText] = useState<string>('Sporting Club');
+  const [newMatchError, setNewMatchError] = useState<string | null>(null);
   const [selectedProposalTab, setSelectedProposalTab] = useState<'A' | 'B' | 'CUSTOM'>('A');
 
   React.useEffect(() => {
+    setNewMatchError(null);
     if (match) {
       setDraftConvocati(match.convocati_ids);
       const parsed = parseMatchDateLabel(match.date_label);
@@ -546,6 +550,23 @@ export const AdminBackofficeView: React.FC<{
     await swapPlayersBetweenTeams(swapP1, swapP2);
     setSwapP1('');
     setSwapP2('');
+  };
+
+  const handleCreateNewDraftMatch = async () => {
+    setNewMatchError(null);
+    const res = await startNewWeeklyDraftMatch(
+      buildMatchDateLabel(
+        newMatchDateText,
+        newMatchTimeText,
+        newMatchLocationText
+      )
+    );
+    if (!res.ok) {
+      setNewMatchError(
+        res.error ??
+          'Impossibile creare una nuova partita: archivia prima la partita attiva corrente (→ ARCHIVED).'
+      );
+    }
   };
 
   const parseDraftStat = (val: string, fallback = 70): number => {
@@ -759,6 +780,15 @@ export const AdminBackofficeView: React.FC<{
                   Crea una nuova partita in stato DRAFT per impostare la data, selezionare i 10 convocati e calcolare le squadre con il motore matematico.
                 </p>
               </div>
+              {newMatchError && (
+                <div
+                  role="alert"
+                  className="max-w-2xl mx-auto text-left bg-rose-950/40 border border-rose-500/45 rounded-2xl p-3.5 flex items-start gap-2.5 text-xs text-rose-200"
+                >
+                  <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span>{newMatchError}</span>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 max-w-2xl mx-auto text-left">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-400 mb-1">
@@ -800,15 +830,7 @@ export const AdminBackofficeView: React.FC<{
               <div className="pt-2">
                 <button
                   type="button"
-                  onClick={() =>
-                    startNewWeeklyDraftMatch(
-                      buildMatchDateLabel(
-                        newMatchDateText,
-                        newMatchTimeText,
-                        newMatchLocationText
-                      )
-                    )
-                  }
+                  onClick={handleCreateNewDraftMatch}
                   className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs whitespace-nowrap cursor-pointer transition-colors"
                 >
                   Crea Prima Partita (DRAFT)
@@ -1011,7 +1033,7 @@ export const AdminBackofficeView: React.FC<{
                     <div className="flex flex-wrap items-center gap-2.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => startNewWeeklyDraftMatch(match.date_label)}
+                        onClick={returnMatchToDraft}
                         className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs cursor-pointer"
                       >
                         Riporta in DRAFT (Modifica Convocati)
@@ -1420,53 +1442,106 @@ export const AdminBackofficeView: React.FC<{
                       Fase 5 (ARCHIVED): Match Consolidato e Carte FUT Aggiornate
                     </div>
                     <p className="text-slate-400 mt-0.5">
-                      Crea la partita della settimana successiva (stato DRAFT) per selezionare i nuovi 10 convocati.
+                      La partita è conclusa e archiviata. Puoi creare la prossima partita in DRAFT nel riquadro qui sotto oppure riaprire la finestra di voto per chi non ha ancora votato.
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                    <input
-                      type="text"
-                      value={newMatchDateText}
-                      onChange={(e) => setNewMatchDateText(e.target.value)}
-                      placeholder="Data (es. Giovedì 19 Novembre)"
-                      aria-label="Data nuovo match"
-                      className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white w-44"
-                    />
-                    <input
-                      type="text"
-                      value={newMatchTimeText}
-                      onChange={(e) => setNewMatchTimeText(e.target.value)}
-                      placeholder="Ora (es. 21:00)"
-                      aria-label="Ora nuovo match"
-                      className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white w-24 font-mono-tabular"
-                    />
-                    <input
-                      type="text"
-                      value={newMatchLocationText}
-                      onChange={(e) => setNewMatchLocationText(e.target.value)}
-                      placeholder="Luogo (es. Sporting Club)"
-                      aria-label="Luogo nuovo match"
-                      className="px-3 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white w-40"
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        startNewWeeklyDraftMatch(
-                          buildMatchDateLabel(
-                            newMatchDateText,
-                            newMatchTimeText,
-                            newMatchLocationText
-                          )
-                        )
-                      }
-                      className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" /> Crea Nuovo Match in DRAFT
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={reopenArchivedMatchForVoting}
+                    className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-semibold text-xs flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Riporta in Votazione (→ VOTING_OPEN)
+                  </button>
                 </div>
               )}
+            </div>
+          </div>
+
+          {/* Prepara Nuova Partita in DRAFT (Sempre visibile — bloccata con errore se c'è una partita non archiviata) */}
+          <div className="bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-800">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                  Avvio Settimana Successiva
+                </div>
+                <h3 className="text-base sm:text-lg font-display font-bold text-white">
+                  Prepara Nuova Partita (DRAFT)
+                </h3>
+              </div>
+              <div
+                className={`px-3 py-1.5 rounded-xl text-xs font-mono-tabular font-semibold border ${
+                  match.status === 'ARCHIVED'
+                    ? 'bg-emerald-950/30 border-emerald-500/35 text-emerald-300'
+                    : 'bg-amber-950/30 border-amber-500/35 text-amber-300'
+                }`}
+              >
+                {match.status === 'ARCHIVED'
+                  ? 'Ultima partita archiviata · Pronto per creare un nuovo DRAFT'
+                  : `Partita corrente in ${match.status} · Archivia prima di aprirne una nuova`}
+              </div>
+            </div>
+
+            {newMatchError && (
+              <div
+                role="alert"
+                className="bg-rose-950/40 border border-rose-500/45 rounded-2xl p-3.5 flex items-start gap-2.5 text-xs text-rose-200"
+              >
+                <ShieldAlert className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span>{newMatchError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+              <div className="sm:col-span-4">
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                  Data Nuovo Match
+                </label>
+                <input
+                  type="text"
+                  value={newMatchDateText}
+                  onChange={(e) => setNewMatchDateText(e.target.value)}
+                  placeholder="Es: Martedì 24 Novembre"
+                  aria-label="Data nuovo match"
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white w-full focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                  Orario
+                </label>
+                <input
+                  type="text"
+                  value={newMatchTimeText}
+                  onChange={(e) => setNewMatchTimeText(e.target.value)}
+                  placeholder="Es: 21:00"
+                  aria-label="Ora nuovo match"
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white w-full font-mono-tabular focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">
+                  Luogo / Campo
+                </label>
+                <input
+                  type="text"
+                  value={newMatchLocationText}
+                  onChange={(e) => setNewMatchLocationText(e.target.value)}
+                  placeholder="Es: C.S. Gaia LIMENA"
+                  aria-label="Luogo nuovo match"
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs text-white w-full focus:outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <button
+                  type="button"
+                  onClick={handleCreateNewDraftMatch}
+                  className="w-full px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  <Plus className="w-4 h-4" /> Crea Nuovo Match in DRAFT
+                </button>
+              </div>
             </div>
           </div>
 

@@ -22,8 +22,10 @@ import {
   Coins,
   Lock,
   LogIn,
+  Trophy,
   Vote,
   X,
+  XCircle,
 } from 'lucide-react';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -607,30 +609,111 @@ export const MatchHomeView: React.FC<{
                       </p>
                     </div>
                   ) : userExistingBet && userExistingBet.status !== 'CANCELLED' ? (
-                    <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-2xl p-4 space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-emerald-400 font-semibold flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Scommessa Piazzata
-                        </span>
-                        <span className="text-slate-400 text-[11px]">
-                          {userExistingBet.status ?? 'Registrata'}
-                        </span>
-                      </div>
-                      <div className="flex items-baseline justify-between pt-1">
-                        <div>
-                          <div className="text-[11px] text-slate-400">Pronostico</div>
-                          <div className="text-base font-display font-bold text-white">
-                            Segno {userExistingBet.pick} ({match.odds[userExistingBet.pick].toFixed(2)}x)
+                    (() => {
+                      const betStatus = userExistingBet.status ?? 'PENDING';
+                      if (betStatus === 'WON') {
+                        const netGain =
+                          userExistingBet.potential_payout - userExistingBet.amount;
+                        return (
+                          <div className="bg-emerald-950/35 border border-emerald-500/45 rounded-2xl p-4 space-y-2.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-emerald-300 font-bold flex items-center gap-1.5">
+                                <Trophy className="w-4 h-4 text-emerald-400" />
+                                Scommessa Vinta!
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 font-mono text-[10px] font-bold uppercase tracking-wider">
+                                VINTA
+                              </span>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-2 pt-1">
+                              <div>
+                                <div className="text-[11px] text-slate-400">Pronostico</div>
+                                <div className="text-base font-display font-bold text-white">
+                                  Segno {userExistingBet.pick} ({match.odds[userExistingBet.pick].toFixed(2)}x)
+                                </div>
+                              </div>
+                              <div className="text-right font-mono-tabular">
+                                <div className="text-[11px] text-slate-400">
+                                  Puntata: {userExistingBet.amount} Token
+                                </div>
+                                <div className="text-base font-bold text-emerald-300">
+                                  Incasso: +{userExistingBet.potential_payout} Token
+                                </div>
+                                <div className="text-[10px] text-emerald-400/90">
+                                  (+{netGain} netti)
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (betStatus === 'LOST') {
+                        return (
+                          <div className="bg-rose-950/35 border border-rose-500/45 rounded-2xl p-4 space-y-2.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-rose-300 font-bold flex items-center gap-1.5">
+                                <XCircle className="w-4 h-4 text-rose-400" />
+                                Scommessa Persa
+                              </span>
+                              <span className="px-2 py-0.5 rounded-md bg-rose-500/20 border border-rose-500/35 text-rose-300 font-mono text-[10px] font-bold uppercase tracking-wider">
+                                PERSA
+                              </span>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-2 pt-1">
+                              <div>
+                                <div className="text-[11px] text-slate-400">Pronostico</div>
+                                <div className="text-base font-display font-bold text-white">
+                                  Segno {userExistingBet.pick} ({match.odds[userExistingBet.pick].toFixed(2)}x)
+                                </div>
+                                {match.score.winner && (
+                                  <div className="text-[11px] text-rose-300/80 mt-0.5">
+                                    Esito partita: Segno {match.score.winner}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="text-right font-mono-tabular">
+                                <div className="text-[11px] text-slate-400">
+                                  Puntata: {userExistingBet.amount} Token
+                                </div>
+                                <div className="text-base font-bold text-rose-400">
+                                  Perso: -{userExistingBet.amount} Token
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className="bg-emerald-950/20 border border-emerald-500/30 rounded-2xl p-4 space-y-2">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-emerald-400 font-semibold flex items-center gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Scommessa Piazzata
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-slate-300 font-mono text-[10px] font-semibold uppercase tracking-wider">
+                              IN CORSO
+                            </span>
+                          </div>
+                          <div className="flex items-baseline justify-between pt-1">
+                            <div>
+                              <div className="text-[11px] text-slate-400">Pronostico</div>
+                              <div className="text-base font-display font-bold text-white">
+                                Segno {userExistingBet.pick} ({match.odds[userExistingBet.pick].toFixed(2)}x)
+                              </div>
+                            </div>
+                            <div className="text-right font-mono-tabular">
+                              <div className="text-[11px] text-slate-400">
+                                Puntata: {userExistingBet.amount} Token
+                              </div>
+                              <div className="text-base font-bold text-amber-300">
+                                Vincita potenziale: +{userExistingBet.potential_payout} Token
+                              </div>
+                            </div>
                           </div>
                         </div>
-                        <div className="text-right font-mono-tabular">
-                          <div className="text-[11px] text-slate-400">Puntata: {userExistingBet.amount} Token</div>
-                          <div className="text-base font-bold text-amber-300">
-                            Vincita: +{userExistingBet.potential_payout} Token
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                      );
+                    })()
                   ) : match.status !== 'OPEN_FOR_BETS' ? (
                     !userExistingBet && (
                       <div className="bg-slate-950 border border-slate-800 rounded-2xl p-4 text-xs text-slate-400 flex items-center gap-2">

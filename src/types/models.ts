@@ -161,6 +161,8 @@ export interface VotingTracker {
   voters_completed_ids: string[];
   received_count_by_player: Record<string, number>;
   anonymous_accumulators: Record<string, Partial<Record<AllAttrKey, AnonymousAttrAccumulator>>>;
+  pre_ema_weights?: Record<string, PlayerWeights>;
+  pre_ema_attr_counts?: Record<string, AttrVotesCount>;
 }
 
 export interface MatchScore {

@@ -5,12 +5,10 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  getDocs,
   onSnapshot,
   query,
   setDoc,
   where,
-  writeBatch,
 } from 'firebase/firestore';
 import {
   appleProvider,
@@ -23,6 +21,7 @@ import {
 } from '../lib/firebase';
 import {
   AllAttrKey,
+  AttrVotesCount,
   BalancingEngineResult,
   BetPick,
   GlobalConfig,
@@ -37,7 +36,6 @@ import {
   DatabaseEnvironment,
   DEFAULT_GLOBAL_CONFIG,
   getResolvedDatabaseEnvironment,
-  getResolvedDirettoreEmail,
   isUserEmailDirettore,
 } from '../db/testDatabase';
 import {
@@ -49,7 +47,6 @@ import {
   recalculateAfterManualSwap,
   recalculateWeightsFromNewInitial,
   restorePlayerToNaturalStats,
-  revertMatchFromVotingOpenToInPlay,
   runThreeStageBalancingEngine,
   settleMatchAndBets,
   WILD_CARD_AVATAR_URL,
@@ -103,11 +100,13 @@ interface AppContextValue {
   swapPlayersBetweenTeams: (player1Id: string, player2Id: string) => Promise<void>;
   substitutePlayerInPlay: (outPlayerId: string, inPlayerId: string) => Promise<void>;
   publishMatchForBets: () => Promise<void>;
+  returnMatchToDraft: () => Promise<void>;
   closeBetsAndStartMatch: () => Promise<void>;
   saveProvisionalScore: (scoreTeam1: number, scoreTeam2: number) => Promise<void>;
   finishMatchAndOpenVoting: (scoreTeam1: number, scoreTeam2: number) => Promise<void>;
   consolidateVotesAndArchiveMatch: () => Promise<void>;
-  startNewWeeklyDraftMatch: (dateLabel: string) => Promise<void>;
+  reopenArchivedMatchForVoting: () => Promise<void>;
+  startNewWeeklyDraftMatch: (dateLabel: string) => Promise<{ ok: boolean; error?: string }>;
 
   // Backoffice Players & Settings (Modulo 03)
   createNewPlayer: (params: {
@@ -334,29 +333,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   // Always derive player computed metrics (overall, delta_index, role_state, role_label) from active config
-  // and reconcile match participation stats with actual matches in matchesHistory + match
+  // and reconcile match & bet stats strictly with settled matches (ARCHIVED / VOTING_OPEN) in matchesHistory + match
   const players = useMemo<Player[]>(() => {
     const matchMap = new Map<string, Match>();
     for (const m of matchesHistory) {
-      if (
-        m.status === 'ARCHIVED' ||
-        m.status === 'VOTING_OPEN' ||
-        m.status === 'IN_PLAY' ||
-        m.score.winner !== null
-      ) {
+      if (m.status === 'ARCHIVED' || m.status === 'VOTING_OPEN') {
         matchMap.set(m.id, m);
       }
     }
     if (
       match &&
-      (match.status === 'ARCHIVED' ||
-        match.status === 'VOTING_OPEN' ||
-        match.status === 'IN_PLAY' ||
-        match.score.winner !== null)
+      (match.status === 'ARCHIVED' || match.status === 'VOTING_OPEN')
     ) {
       matchMap.set(match.id, match);
     }
     const playedMatchesList = Array.from(matchMap.values());
+    const useExactProdHistory = isProd && matchesHistory.length > 0;
 
     return rawPlayers.map((p) => {
       const m = computePlayerMetrics(p.weights, p.wants_to_be_gk, config);
@@ -371,6 +363,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       let histWon = 0;
       let histDrawn = 0;
       let histVotes = 0;
+      let histBetsTotal = 0;
+      let histBetsWon = 0;
+      let histBetsNetProfit = 0;
 
       for (const hm of playedMatchesList) {
         const t1Ids = [
@@ -397,6 +392,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (hm.voting_tracker?.voters_completed_ids?.includes(p.id)) {
           histVotes += 1;
         }
+
+        const myBet = hm.bets?.[p.id];
+        if (myBet && myBet.status !== 'CANCELLED') {
+          histBetsTotal += 1;
+          const wonBet =
+            myBet.status === 'WON' ||
+            (myBet.status !== 'LOST' &&
+              hm.score.winner !== null &&
+              myBet.pick === hm.score.winner);
+          if (wonBet) {
+            const payout =
+              myBet.potential_payout ||
+              Math.round(myBet.amount * (hm.odds[myBet.pick] ?? 1.85));
+            histBetsWon += 1;
+            histBetsNetProfit += payout - myBet.amount;
+          } else {
+            histBetsNetProfit -= myBet.amount;
+          }
+        }
       }
 
       return {
@@ -404,17 +418,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         computed: m.computed,
         stats: {
           ...p.stats,
-          matches_played: Math.max(p.stats.matches_played ?? 0, histPlayed),
-          matches_won: Math.max(p.stats.matches_won ?? 0, histWon),
-          matches_drawn: Math.max(p.stats.matches_drawn ?? 0, histDrawn),
-          votes_completed_matches: Math.max(
-            p.stats.votes_completed_matches ?? 0,
-            histVotes
-          ),
+          matches_played: useExactProdHistory
+            ? histPlayed
+            : Math.max(p.stats.matches_played ?? 0, histPlayed),
+          matches_won: useExactProdHistory
+            ? histWon
+            : Math.max(p.stats.matches_won ?? 0, histWon),
+          matches_drawn: useExactProdHistory
+            ? histDrawn
+            : Math.max(p.stats.matches_drawn ?? 0, histDrawn),
+          votes_completed_matches: useExactProdHistory
+            ? histVotes
+            : Math.max(p.stats.votes_completed_matches ?? 0, histVotes),
+          bets_total: useExactProdHistory
+            ? histBetsTotal
+            : p.stats.bets_total ?? 0,
+          bets_won: useExactProdHistory
+            ? histBetsWon
+            : p.stats.bets_won ?? 0,
+          bets_net_profit: useExactProdHistory
+            ? histBetsNetProfit
+            : p.stats.bets_net_profit ?? 0,
         },
       };
     });
-  }, [rawPlayers, config, matchesHistory, match]);
+  }, [rawPlayers, config, matchesHistory, match, isProd]);
   const [activeUid, setActiveUid] = useState<string | null>(() =>
     loadFromStorage<string | null>(STORAGE_KEYS.ACTIVE_UID, null)
   );
@@ -425,7 +453,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const showToast = (msg: string) => setToastMessage(msg);
   const clearToast = () => setToastMessage(null);
 
-  // Whenever match updates, keep matchesHistory in sync so any played/archived match is preserved
+  // Whenever match updates, keep matchesHistory in sync so any match is preserved
   useEffect(() => {
     if (!match) return;
     setMatchesHistory((prev) => {
@@ -433,10 +461,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (exists) {
         return prev.map((m) => (m.id === match.id ? match : m));
       }
-      if (match.status === 'VOTING_OPEN' || match.status === 'ARCHIVED' || match.score.winner !== null) {
-        return [match, ...prev];
-      }
-      return prev;
+      return [match, ...prev];
     });
   }, [match]);
 
@@ -725,80 +750,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [users, activeUid]);
 
   const isLoggedIn = Boolean(currentUser);
-
-  // One-time automatic rollback for the 10 Novembre match from VOTING_OPEN back to Stadio 3.0 (IN_PLAY)
-  useEffect(() => {
-    if (players.length === 0) return;
-    if (isProd && (!auth.currentUser || !isFirestoreSynced)) return;
-
-    const isNov10Label = (label?: string) => {
-      const l = (label || '').toLowerCase();
-      return l.includes('10') && l.includes('nov');
-    };
-
-    const candidateFromHistory = matchesHistory.find(
-      (m) => m.status === 'VOTING_OPEN' && isNov10Label(m.date_label)
-    );
-    const targetMatch =
-      match && match.status === 'VOTING_OPEN'
-        ? match
-        : candidateFromHistory || null;
-
-    if (!targetMatch || targetMatch.status !== 'VOTING_OPEN') return;
-
-    const revertFlagKey = `calcetto_revert_10nov_v1_${targetMatch.id}`;
-    try {
-      if (localStorage.getItem(revertFlagKey) === 'done') {
-        return;
-      }
-      localStorage.setItem(revertFlagKey, 'done');
-    } catch {
-      return;
-    }
-
-    const { updatedPlayers, updatedMatch } = revertMatchFromVotingOpenToInPlay(
-      players,
-      targetMatch,
-      config
-    );
-
-    setPlayers(updatedPlayers);
-    setMatch(updatedMatch);
-    setMatchesHistory((prev) =>
-      prev.map((m) => (m.id === updatedMatch.id ? updatedMatch : m))
-    );
-
-    (async () => {
-      await syncDocToFirestore(
-        'matches',
-        updatedMatch.id,
-        updatedMatch,
-        OperationType.UPDATE
-      );
-      if (config.active_match_id !== updatedMatch.id) {
-        const nextCfg = { ...config, active_match_id: updatedMatch.id };
-        setConfig(nextCfg);
-        await syncDocToFirestore(
-          'config',
-          'global_settings',
-          nextCfg,
-          OperationType.UPDATE
-        );
-      }
-      for (const p of updatedPlayers) {
-        const orig = players.find((x) => x.id === p.id);
-        if (
-          !orig ||
-          JSON.stringify(orig.stats) !== JSON.stringify(p.stats)
-        ) {
-          await syncDocToFirestore('players', p.id, p, OperationType.UPDATE);
-        }
-      }
-      showToast(
-        `Match "${updatedMatch.date_label}" riportato allo Stadio 3.0 (IN_PLAY): scommesse, statistiche e voti ripristinati.`
-      );
-    })();
-  }, [match, matchesHistory, players, config, isProd, isFirestoreSynced]);
 
   const isDirettore = useMemo<boolean>(() => {
     if (!currentUser) return false;
@@ -1309,6 +1260,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updatedMatch: Match = {
       ...match,
       voting_tracker: {
+        ...match.voting_tracker,
         voters_completed_ids: [
           ...match.voting_tracker.voters_completed_ids,
           currentPlayer.id,
@@ -1671,6 +1623,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('Match pubblicato e scommesse aperte!');
   };
 
+  const returnMatchToDraft = async () => {
+    if (!match) return;
+    const refundedAmounts: Record<string, number> = {};
+    for (const [playerId, bet] of Object.entries(match.bets ?? {})) {
+      if (!bet.settled && bet.status !== 'CANCELLED') {
+        refundedAmounts[playerId] = (refundedAmounts[playerId] ?? 0) + bet.amount;
+      }
+    }
+
+    if (Object.keys(refundedAmounts).length > 0) {
+      const nextPlayers = players.map((p) => {
+        const refund = refundedAmounts[p.id];
+        if (!refund) return p;
+        return {
+          ...p,
+          stats: {
+            ...p.stats,
+            tokens: p.stats.tokens + refund,
+          },
+        };
+      });
+      setPlayers(nextPlayers);
+      for (const pId of Object.keys(refundedAmounts)) {
+        const updatedP = nextPlayers.find((p) => p.id === pId);
+        if (updatedP) {
+          await syncDocToFirestore('players', updatedP.id, updatedP, OperationType.UPDATE);
+        }
+      }
+    }
+
+    const updatedMatch: Match = {
+      ...match,
+      status: 'DRAFT',
+      bets: {},
+    };
+    setMatch(updatedMatch);
+    await syncDocToFirestore('matches', updatedMatch.id, updatedMatch, OperationType.UPDATE);
+    showToast(
+      Object.keys(refundedAmounts).length > 0
+        ? 'Partita riportata in DRAFT (scommesse pendenti rimborsate).'
+        : 'Partita riportata in DRAFT per modifica convocati.'
+    );
+  };
+
   const closeBetsAndStartMatch = async () => {
     if (!match) return;
     const lockedOdds = computeMatchOdds(
@@ -1708,11 +1704,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const finishMatchAndOpenVoting = async (scoreTeam1: number, scoreTeam2: number) => {
     if (!match) return;
-    try {
-      localStorage.setItem(`calcetto_revert_10nov_v1_${match.id}`, 'done');
-    } catch {
-      // ignore
-    }
     const { updatedPlayers, updatedMatch } = settleMatchAndBets(
       players,
       match,
@@ -1734,9 +1725,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const consolidateVotesAndArchiveMatch = async () => {
     if (!match) return;
-    const updatedPlayers = consolidateMatchVotesEMA(players, match, config);
-    const updatedMatch: Match = {
+    if (match.status !== 'VOTING_OPEN') {
+      showToast('Le votazioni devono essere aperte (VOTING_OPEN) per consolidare e archiviare.');
+      return;
+    }
+
+    let preEmaWeights: Record<string, PlayerWeights> | undefined =
+      match.voting_tracker.pre_ema_weights;
+    let preEmaAttrCounts: Record<string, AttrVotesCount> | undefined =
+      match.voting_tracker.pre_ema_attr_counts;
+
+    if (!preEmaWeights) {
+      preEmaWeights = {};
+      preEmaAttrCounts = {};
+      for (const p of players) {
+        if (p.id === WILD_CARD_PLAYER_ID) continue;
+        preEmaWeights[p.id] = { ...p.weights };
+        preEmaAttrCounts[p.id] = { ...p.attr_votes_count };
+      }
+    }
+
+    const matchWithPreEma: Match = {
       ...match,
+      voting_tracker: {
+        ...match.voting_tracker,
+        pre_ema_weights: preEmaWeights,
+        ...(preEmaAttrCounts ? { pre_ema_attr_counts: preEmaAttrCounts } : {}),
+      },
+    };
+
+    const updatedPlayers = consolidateMatchVotesEMA(players, matchWithPreEma, config);
+    const updatedMatch: Match = {
+      ...matchWithPreEma,
       status: 'ARCHIVED',
     };
 
@@ -1751,7 +1771,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('Voti consolidati e Carte FUT aggiornate.');
   };
 
-  const startNewWeeklyDraftMatch = async (dateLabel: string) => {
+  const reopenArchivedMatchForVoting = async () => {
+    if (!match) {
+      showToast('Nessuna partita selezionata.');
+      return;
+    }
+    if (match.status !== 'ARCHIVED') {
+      showToast('Solo una partita archiviata (ARCHIVED) può essere riportata in votazione.');
+      return;
+    }
+    const otherActive = matchesHistory.find(
+      (m) => m.id !== match.id && m.status !== 'ARCHIVED'
+    );
+    if (otherActive) {
+      showToast(
+        `Impossibile riaprire le votazioni: "${otherActive.date_label}" è già attiva (${otherActive.status}).`
+      );
+      return;
+    }
+
+    const updatedMatch: Match = {
+      ...match,
+      status: 'VOTING_OPEN',
+    };
+
+    setMatch(updatedMatch);
+    setMatchesHistory((prev) =>
+      prev.map((m) => (m.id === updatedMatch.id ? updatedMatch : m))
+    );
+
+    await syncDocToFirestore('matches', updatedMatch.id, updatedMatch, OperationType.UPDATE);
+    showToast(
+      'Votazioni riaperte (VOTING_OPEN): i voti esistenti restano salvati e chi non ha ancora votato può farlo ora.'
+    );
+  };
+
+  const startNewWeeklyDraftMatch = async (
+    dateLabel: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const unarchivedMatches = new Map<string, Match>();
+    for (const m of matchesHistory) {
+      if (m.status !== 'ARCHIVED') {
+        unarchivedMatches.set(m.id, m);
+      }
+    }
+    if (match && match.status !== 'ARCHIVED') {
+      unarchivedMatches.set(match.id, match);
+    }
+
+    if (unarchivedMatches.size > 0) {
+      const blockingMatch = Array.from(unarchivedMatches.values())[0];
+      const errorMsg = `Impossibile creare una nuova partita: "${blockingMatch.date_label}" è ancora attiva (stato ${blockingMatch.status}). Archivia prima la partita corrente (→ ARCHIVED) in modo che ci sia sempre una sola partita attiva.`;
+      showToast(errorMsg);
+      return { ok: false, error: errorMsg };
+    }
+
     const newId = `match_${Date.now()}`;
     const defaultConvocati = players
       .filter((p) => p.is_active && p.id !== WILD_CARD_PLAYER_ID)
@@ -1821,7 +1895,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await syncDocToFirestore('config', 'global_settings', newConfig, OperationType.UPDATE);
     await syncDocToFirestore('matches', newMatch.id, newMatch, OperationType.CREATE);
 
-    showToast('Nuovo match creato in bozza.');
+    showToast('Nuovo match creato in bozza (DRAFT).');
+    return { ok: true };
   };
 
   const createNewPlayer = async (params: {
@@ -2165,10 +2240,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         swapPlayersBetweenTeams,
         substitutePlayerInPlay,
         publishMatchForBets,
+        returnMatchToDraft,
         closeBetsAndStartMatch,
         saveProvisionalScore,
         finishMatchAndOpenVoting,
         consolidateVotesAndArchiveMatch,
+        reopenArchivedMatchForVoting,
         startNewWeeklyDraftMatch,
         createNewPlayer,
         updatePlayerOverride,
